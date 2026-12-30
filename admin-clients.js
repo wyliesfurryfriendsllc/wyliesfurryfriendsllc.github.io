@@ -349,7 +349,7 @@ async function saveModal() {
         if (editingClientId) {
             await updateDoc(doc(db, 'clients', editingClientId), data);
             const clientObj = allClients.find(x => x.id === editingClientId);
-            if (clientObj?.uid) {
+            if (clientObj?.uid && data.pets.length > 0) {
                 updateDoc(doc(db, 'users', clientObj.uid), { pets: data.pets }).catch(() => {});
             }
         } else {
