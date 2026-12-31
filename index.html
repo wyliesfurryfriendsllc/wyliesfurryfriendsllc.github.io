@@ -103,7 +103,9 @@
                         <span>Holiday rate
                             <details class="holiday-info">
                                 <summary>!</summary>
+                                <div class="holiday-info-backdrop" onclick="this.closest('details').removeAttribute('open')"></div>
                                 <div class="holiday-info-body">
+                                    <button type="button" class="holiday-info-close" aria-label="Close" onclick="this.closest('details').removeAttribute('open')">&times;</button>
                                     <p>Bookings that include any of the following dates are charged at holiday rate:</p>
                                     <ul>
                                         <li>Dec 24, 2026 – Jan 3, 2027</li>
@@ -144,7 +146,9 @@
                         <span>Holiday rate
                             <details class="holiday-info">
                                 <summary>!</summary>
+                                <div class="holiday-info-backdrop" onclick="this.closest('details').removeAttribute('open')"></div>
                                 <div class="holiday-info-body">
+                                    <button type="button" class="holiday-info-close" aria-label="Close" onclick="this.closest('details').removeAttribute('open')">&times;</button>
                                     <p>Bookings that include any of the following dates are charged at holiday rate:</p>
                                     <ul>
                                         <li>Dec 24, 2026 – Jan 3, 2027</li>
@@ -409,6 +413,17 @@
         entries.forEach(e => { if (e.isIntersecting) { e.target.classList.add('visible'); observer.unobserve(e.target); } });
     }, { threshold: 0.08 });
     document.querySelectorAll('.reveal, .reveal-right').forEach(el => observer.observe(el));
+
+    document.addEventListener('click', e => {
+        document.querySelectorAll('.holiday-info[open]').forEach(d => {
+            if (!d.contains(e.target)) d.removeAttribute('open');
+        });
+    });
+    document.addEventListener('keydown', e => {
+        if (e.key === 'Escape') {
+            document.querySelectorAll('.holiday-info[open]').forEach(d => d.removeAttribute('open'));
+        }
+    });
 </script>
 <script>
 function toggleAboutBio() {

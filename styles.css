@@ -460,7 +460,7 @@ nav {
     background: #fff;
     border: 1px solid var(--border);
     border-radius: 12px;
-    padding: 14px 16px;
+    padding: 28px 16px 14px;
     width: 240px;
     box-shadow: 0 8px 24px rgba(61,32,24,0.12);
     z-index: 100;
@@ -471,6 +471,22 @@ nav {
 .holiday-info-body p { margin-bottom: 8px; color: var(--brown); font-weight: 600; }
 .holiday-info-body ul { padding-left: 14px; margin: 0; }
 .holiday-info-body li { margin-bottom: 3px; }
+.holiday-info-close {
+    position: absolute;
+    top: 4px;
+    right: 6px;
+    width: 22px;
+    height: 22px;
+    border: none;
+    background: none;
+    color: var(--brown-mid);
+    font-size: 20px;
+    line-height: 1;
+    cursor: pointer;
+    padding: 0;
+}
+.holiday-info-close:hover { color: var(--brown); }
+.holiday-info-backdrop { display: none; }
 
 @media (max-width: 768px) {
     .holiday-info-body {
@@ -482,6 +498,13 @@ nav {
         width: calc(100vw - 48px);
         max-width: 320px;
         z-index: 999;
+    }
+    .holiday-info[open] .holiday-info-backdrop {
+        display: block;
+        position: fixed;
+        inset: 0;
+        background: rgba(61,32,24,0.35);
+        z-index: 998;
     }
 }
 
