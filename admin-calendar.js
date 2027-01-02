@@ -982,9 +982,23 @@ function calcNbTotal() {
     const is60 = !isCombo && parseInt(durationVal) === 60;
     const sortedDates = [...nbDateTimes.keys()].sort();
     const isHoliday = isHolidayBooking(sortedDates);
+    // When editing a booking that already has per-visit overrides (set from the detail
+    // panel's "Edit rates" tool), fold them into the live preview so reopening/saving
+    // this modal doesn't silently revert a day back to the booking's default rate.
+    const origBooking = editingBookingId ? calBookings.find(x => x.id === editingBookingId) : null;
+    const dateOverrides = (!isCustom && origBooking?.dateOverrides) || {};
+    const hasOverrides = Object.keys(dateOverrides).length > 0;
 
     let numVisits = 0, num30 = 0, num60 = 0;
-    for (const slots of nbDateTimes.values()) {
+    const groupMap = new Map();
+    const addToGroup = (svc, hol, n30, n60) => {
+        const key = svc + '|' + hol;
+        if (!groupMap.has(key)) groupMap.set(key, { service: svc, isHoliday: hol, num30: 0, num60: 0 });
+        const g = groupMap.get(key);
+        g.num30 += n30; g.num60 += n60;
+    };
+    for (const iso of sortedDates) {
+        const slots = nbDateTimes.get(iso) || [];
         const active = slots.filter(s => {
             if (!s) return false;
             if (s.type) return s.type === 'specific'
@@ -993,13 +1007,21 @@ function calcNbTotal() {
             if (typeof s === 'string') return !!s;
             return !!(s.start);
         });
+        const visitCount = Math.max(1, active.length);
+        numVisits += visitCount;
+        let dateNum30 = 0, dateNum60 = 0;
         if (isCombo) {
             const parsed = active.map(s => (typeof s === 'object' && s.type) ? s : parseSlotObj(s));
-            num30 += parsed.filter(s => (s.dur || 30) === 30).length;
-            num60 += parsed.filter(s => (s.dur || 30) === 60).length;
-            numVisits += Math.max(1, active.length);
+            dateNum30 = parsed.filter(s => (s.dur || 30) === 30).length;
+            dateNum60 = parsed.filter(s => (s.dur || 30) === 60).length;
         } else {
-            numVisits += Math.max(1, active.length);
+            dateNum30 = is60 ? 0 : visitCount;
+            dateNum60 = is60 ? visitCount : 0;
+        }
+        num30 += dateNum30; num60 += dateNum60;
+        if (hasOverrides) {
+            const ov = dateOverrides[iso] || {};
+            addToGroup(ov.service || service, isHoliday && !ov.regularRate, dateNum30, dateNum60);
         }
     }
     if (numVisits === 0) numVisits = 1;
@@ -1019,16 +1041,20 @@ function calcNbTotal() {
     let total = 0;
     pets.forEach((pet, idx) => {
         if (idx === 0) {
-            let base;
             if (isCustom) {
-                base = parseFloat(document.getElementById('nbCustomBase')?.value) || 0;
+                const base = parseFloat(document.getElementById('nbCustomBase')?.value) || 0;
+                if (isCombo) total += base * num30 + (base + p.addon60) * num60;
+                else total += (base + (is60 ? p.addon60 : 0)) * numVisits;
+            } else if (hasOverrides) {
+                groupMap.forEach(g => {
+                    const gp = g.service === 'Dog Walking' ? PRICING.walking : PRICING.dropin;
+                    const rate = g.isHoliday ? gp.holiday : ((g.service !== 'Dog Walking' && pet.type === 'cat') ? gp.cat : gp.base);
+                    total += rate * g.num30 + (rate + gp.addon60) * g.num60;
+                });
             } else {
-                base = isHoliday ? p.holiday : ((service !== 'Dog Walking' && pet.type === 'cat') ? p.cat : p.base);
-            }
-            if (isCombo) {
-                total += base * num30 + (base + p.addon60) * num60;
-            } else {
-                total += (base + (is60 ? p.addon60 : 0)) * numVisits;
+                const base = isHoliday ? p.holiday : ((service !== 'Dog Walking' && pet.type === 'cat') ? p.cat : p.base);
+                if (isCombo) total += base * num30 + (base + p.addon60) * num60;
+                else total += (base + (is60 ? p.addon60 : 0)) * numVisits;
             }
         } else {
             const extraRate = pet.type === 'cat' ? (p.extraCat || p.extraDog) : p.extraDog;

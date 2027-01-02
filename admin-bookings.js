@@ -18,6 +18,8 @@ let completedSortDesc = true;
 let allSortMode = 'date'; // 'date' | 'recent'
 let bookingSearch  = '';
 let clientFilter   = null; // { id, name } when viewing a specific client's bookings
+let dateEditMode   = false;       // bulk per-visit service/rate override mode in the detail panel
+let dateEditSelected = new Set(); // ISO dates checked while in dateEditMode
 // admin-only visit schedule times (localStorage only, never sent to Firestore)
 
 const STATUS_LABELS = {
@@ -659,6 +661,8 @@ function openDetail(bookingId) {
     if (existing) existing.remove();
 
     activeBookingId = bookingId;
+    dateEditMode = false;
+    dateEditSelected = new Set();
     renderAdminBookings(); // re-render to mark active card
 
     // Find the card and insert detail below it
@@ -682,6 +686,8 @@ function openDetail(bookingId) {
 
 function closeDetail() {
     activeBookingId = null;
+    dateEditMode = false;
+    dateEditSelected = new Set();
     if (messagesUnsub) { messagesUnsub(); messagesUnsub = null; }
     const panel = document.getElementById('adminInlineDetail');
     if (panel) panel.remove();
@@ -751,6 +757,8 @@ function fmtSlot(t) {
 function renderScheduleHtml(b) {
     // Newest format: dateTimes object {iso: [time, ...]}
     if (b.dateTimes && Object.keys(b.dateTimes).length > 0) {
+        const defaultService = b.service || 'Drop-In Visit';
+        const overrides = b.dateOverrides || {};
         return Object.keys(b.dateTimes).sort().map(iso => {
             const d = new Date(iso + 'T12:00:00');
             const dateLabel = d.toLocaleDateString('en-US', { weekday:'long', month:'long', day:'numeric' });
@@ -758,7 +766,24 @@ function renderScheduleHtml(b) {
             const timesHtml = slots.length
                 ? `<div class="detail-sched-times-row">${slots.map(t => `<span class="detail-sched-time">${fmtSlot(t)}</span>`).join('')}</div>`
                 : '<div class="detail-sched-times-row"><span class="detail-sched-time">TBD</span></div>';
-            return `<div class="detail-sched-block"><div class="detail-sched-date">${escHtml(dateLabel)}</div>${timesHtml}</div>`;
+            const ov = overrides[iso] || {};
+            let dateLabelHtml;
+            if (dateEditMode) {
+                const checked = dateEditSelected.has(iso) ? 'checked' : '';
+                dateLabelHtml = `<label class="detail-sched-check">
+                    <input type="checkbox" ${checked} onchange="AdminBookings.toggleDateSelect('${iso}', this.checked)">
+                    <span class="detail-sched-date">${escHtml(dateLabel)}</span>
+                </label>`;
+            } else {
+                const badgeParts = [];
+                if (ov.service && ov.service !== defaultService) badgeParts.push(ov.service);
+                if (ov.regularRate) badgeParts.push('Regular rate');
+                const badgeHtml = badgeParts.length
+                    ? `<span class="detail-sched-override-badge">${escHtml(badgeParts.join(' · '))}</span>`
+                    : '';
+                dateLabelHtml = `<div class="detail-sched-date">${escHtml(dateLabel)}</div>${badgeHtml}`;
+            }
+            return `<div class="detail-sched-block"><div class="detail-sched-date-row">${dateLabelHtml}</div>${timesHtml}</div>`;
         }).join('');
     }
     // Legacy: dates[] + times[]
@@ -846,42 +871,67 @@ function renderChargesHtml(b) {
     const isCombo = durationStr.includes('&') || durationStr.toLowerCase().includes('combo');
     const p = service === 'Dog Walking' ? PRICING.walking : PRICING.dropin;
     const is60 = !isCombo && parseInt(durationStr) === 60;
-    const bookingDates = b.dates || Object.keys(b.dateTimes || {});
-    const isHoliday = isHolidayBooking(bookingDates);
     const numVisits = getNumVisitsFromBooking(b);
     const adjs = b.adjustments || [];
     const { num30, num60 } = isCombo ? _getComboSlotCounts(b) : { num30: 0, num60: 0 };
+    const { groups } = _getDateCharges(b);
 
     let petRows = '';
     let calcBase = 0;
     pets.forEach((pet, idx) => {
         if (idx === 0) {
-            const baseRate = b.customBasePrice != null
-                ? b.customBasePrice
-                : (isHoliday ? p.holiday : ((service !== 'Dog Walking' && pet.type === 'cat') ? p.cat : p.base));
-            const rateLabel = service + (b.customBasePrice != null ? ' · Custom Rate' : (isHoliday ? ' · Holiday Rate' : ''));
-            if (isCombo) {
-                const totalVisits = num30 + num60;
-                const petTotal = baseRate * totalVisits + p.addon60 * num60;
-                calcBase += petTotal;
-                petRows += `
-                    <div class="detail-charge-row">
-                        <div>
-                            <div class="detail-charge-label">${escHtml(pet.name || '—')}</div>
-                            <div class="detail-charge-sub">${escHtml(rateLabel)} · $${baseRate} × ${totalVisits} visit${totalVisits !== 1 ? 's' : ''}</div>
-                            ${num60 > 0 ? `<div class="detail-charge-sub">60-min rate · $${p.addon60} × ${num60} visit${num60 !== 1 ? 's' : ''}</div>` : ''}
-                        </div>
-                        <div class="detail-charge-amount">$${petTotal}</div>
-                    </div>`;
+            if (b.customBasePrice != null) {
+                const baseRate = b.customBasePrice;
+                const rateLabel = service + ' · Custom Rate';
+                if (isCombo) {
+                    const totalVisits = num30 + num60;
+                    const petTotal = baseRate * totalVisits + p.addon60 * num60;
+                    calcBase += petTotal;
+                    petRows += `
+                        <div class="detail-charge-row">
+                            <div>
+                                <div class="detail-charge-label">${escHtml(pet.name || '—')}</div>
+                                <div class="detail-charge-sub">${escHtml(rateLabel)} · $${baseRate} × ${totalVisits} visit${totalVisits !== 1 ? 's' : ''}</div>
+                                ${num60 > 0 ? `<div class="detail-charge-sub">60-min rate · $${p.addon60} × ${num60} visit${num60 !== 1 ? 's' : ''}</div>` : ''}
+                            </div>
+                            <div class="detail-charge-amount">$${petTotal}</div>
+                        </div>`;
+                } else {
+                    const rate = baseRate + (is60 ? p.addon60 : 0);
+                    const petTotal = rate * numVisits;
+                    calcBase += petTotal;
+                    petRows += `
+                        <div class="detail-charge-row">
+                            <div>
+                                <div class="detail-charge-label">${escHtml(pet.name || '—')}</div>
+                                <div class="detail-charge-sub">${escHtml(rateLabel)} · $${rate} × ${numVisits} visit${numVisits !== 1 ? 's' : ''}</div>
+                            </div>
+                            <div class="detail-charge-amount">$${petTotal}</div>
+                        </div>`;
+                }
             } else {
-                const rate = baseRate + (is60 ? p.addon60 : 0);
-                const petTotal = rate * numVisits;
+                let petTotal = 0;
+                const subLines = groups.filter(g => g.num30 + g.num60 > 0).map(g => {
+                    const gp = g.service === 'Dog Walking' ? PRICING.walking : PRICING.dropin;
+                    const baseRate = g.isHoliday ? gp.holiday : ((g.service !== 'Dog Walking' && pet.type === 'cat') ? gp.cat : gp.base);
+                    const visits = g.num30 + g.num60;
+                    const amt = baseRate * g.num30 + (baseRate + gp.addon60) * g.num60;
+                    petTotal += amt;
+                    const rateLabel = g.isHoliday ? ' · Holiday Rate' : (groups.length > 1 ? ' · Regular Rate' : '');
+                    const label = groups.length > 1 ? `${escHtml(g.service)}${rateLabel}` : escHtml(g.service) + rateLabel;
+                    if (isCombo) {
+                        return `<div class="detail-charge-sub">${label} · $${baseRate} × ${visits} visit${visits !== 1 ? 's' : ''}</div>`
+                            + (g.num60 > 0 ? `<div class="detail-charge-sub">60-min rate · $${gp.addon60} × ${g.num60} visit${g.num60 !== 1 ? 's' : ''}</div>` : '');
+                    }
+                    const rate = baseRate + (g.num60 > 0 ? gp.addon60 : 0);
+                    return `<div class="detail-charge-sub">${label} · $${rate} × ${visits} visit${visits !== 1 ? 's' : ''}</div>`;
+                }).join('');
                 calcBase += petTotal;
                 petRows += `
                     <div class="detail-charge-row">
                         <div>
                             <div class="detail-charge-label">${escHtml(pet.name || '—')}</div>
-                            <div class="detail-charge-sub">${escHtml(rateLabel)} · $${rate} × ${numVisits} visit${numVisits !== 1 ? 's' : ''}</div>
+                            ${subLines}
                         </div>
                         <div class="detail-charge-amount">$${petTotal}</div>
                     </div>`;
@@ -1028,8 +1078,13 @@ function renderDetail(b, panel) {
         </div>
 
         <div class="detail-section">
-            <div class="detail-section-label">Service schedule</div>
+            <div class="detail-section-label-row">
+                <div class="detail-section-label">Service schedule</div>
+                ${b.dateTimes && Object.keys(b.dateTimes).length > 0 ? `
+                <button type="button" class="detail-sched-edit-btn no-export" onclick="AdminBookings.toggleDateEditMode('${b.id}')">${dateEditMode ? 'Done' : 'Edit rates'}</button>` : ''}
+            </div>
             ${renderScheduleHtml(b)}
+            ${dateEditMode && b.dateTimes && Object.keys(b.dateTimes).length > 0 ? renderDateEditToolbar(b) : ''}
         </div>
 
         <div class="detail-section">
@@ -1325,29 +1380,82 @@ async function markRoverConfirmed(bookingId) {
     await updateDoc(doc(db, 'bookings', bookingId), { status: 'paid' });
 }
 
+// Groups a booking's visits by (effective service, effective holiday-ness), honoring
+// any per-date admin override in b.dateOverrides[iso] = { service?, regularRate? }.
+// With no overrides this always reduces to exactly one group — the booking's own
+// service and its single isHolidayBooking(...) flag — matching the original
+// all-visits-share-one-rate pricing behavior exactly.
+function _getDateCharges(b) {
+    const bookingDates = b.dates || Object.keys(b.dateTimes || {});
+    const bookingIsHoliday = isHolidayBooking(bookingDates);
+    const overrides = b.dateOverrides || {};
+    const defaultService = b.service || 'Drop-In Visit';
+    const durationStr = String(b.duration || '30');
+    const isCombo = durationStr.includes('&') || durationStr.toLowerCase().includes('combo');
+    const is60 = !isCombo && parseInt(durationStr) === 60;
+
+    const groupMap = new Map();
+    const addToGroup = (service, isHoliday, n30, n60) => {
+        const key = service + '|' + isHoliday;
+        if (!groupMap.has(key)) groupMap.set(key, { service, isHoliday, num30: 0, num60: 0 });
+        const g = groupMap.get(key);
+        g.num30 += n30; g.num60 += n60;
+    };
+
+    if (b.dateTimes && Object.keys(b.dateTimes).length > 0) {
+        Object.keys(b.dateTimes).sort().forEach(iso => {
+            const slots = (b.dateTimes[iso] || []).filter(Boolean);
+            const visitCount = Math.max(1, slots.length);
+            const ov = overrides[iso] || {};
+            const service = ov.service || defaultService;
+            const isHoliday = bookingIsHoliday && !ov.regularRate;
+            if (isCombo) {
+                const n60 = slots.filter(s => /\|60$/.test(s)).length;
+                addToGroup(service, isHoliday, visitCount - n60, n60);
+            } else {
+                addToGroup(service, isHoliday, is60 ? 0 : visitCount, is60 ? visitCount : 0);
+            }
+        });
+    } else {
+        // Legacy dates[]/times[] or datesText-only bookings have no per-date structure
+        // to override against — keep the original single-group behavior.
+        const numVisits = getNumVisitsFromBooking(b);
+        const { num30, num60 } = isCombo ? _getComboSlotCounts(b) : { num30: is60 ? 0 : numVisits, num60: is60 ? numVisits : 0 };
+        addToGroup(defaultService, bookingIsHoliday, num30, num60);
+    }
+
+    return { groups: [...groupMap.values()], isHoliday: bookingIsHoliday };
+}
+
 function calcBaseTotal(b) {
     const pets = b.pets || [];
     if (pets.length === 0) return b.total || 0;
-    const service = b.service || 'Drop-In Visit';
-    const durationStr = String(b.duration || '30');
-    const isCombo = durationStr.includes('&') || durationStr.toLowerCase().includes('combo');
-    const p = service === 'Dog Walking' ? PRICING.walking : PRICING.dropin;
-    const is60 = !isCombo && parseInt(durationStr) === 60;
-    const bookingDates = b.dates || Object.keys(b.dateTimes || {});
-    const isHoliday = isHolidayBooking(bookingDates);
     const numVisits = getNumVisitsFromBooking(b);
-    const { num30, num60 } = isCombo ? _getComboSlotCounts(b) : { num30: 0, num60: 0 };
+
+    if (b.customBasePrice != null) {
+        const service = b.service || 'Drop-In Visit';
+        const durationStr = String(b.duration || '30');
+        const isCombo = durationStr.includes('&') || durationStr.toLowerCase().includes('combo');
+        const p = service === 'Dog Walking' ? PRICING.walking : PRICING.dropin;
+        const is60 = !isCombo && parseInt(durationStr) === 60;
+        const { num30, num60 } = isCombo ? _getComboSlotCounts(b) : { num30: is60 ? 0 : numVisits, num60: is60 ? numVisits : 0 };
+        let total = b.customBasePrice * num30 + (b.customBasePrice + p.addon60) * num60;
+        for (let i = 1; i < pets.length; i++) {
+            const rate = pets[i].type === 'cat' ? (PRICING.dropin.extraCat || PRICING.dropin.extraDog) : PRICING.dropin.extraDog;
+            total += rate * numVisits;
+        }
+        return total;
+    }
+
+    const { groups } = _getDateCharges(b);
     let total = 0;
     pets.forEach((pet, idx) => {
         if (idx === 0) {
-            const baseRate = b.customBasePrice != null
-                ? b.customBasePrice
-                : (isHoliday ? p.holiday : ((service !== 'Dog Walking' && pet.type === 'cat') ? p.cat : p.base));
-            if (isCombo) {
-                total += baseRate * num30 + (baseRate + p.addon60) * num60;
-            } else {
-                total += (baseRate + (is60 ? p.addon60 : 0)) * numVisits;
-            }
+            groups.forEach(g => {
+                const p = g.service === 'Dog Walking' ? PRICING.walking : PRICING.dropin;
+                const rate = g.isHoliday ? p.holiday : ((g.service !== 'Dog Walking' && pet.type === 'cat') ? p.cat : p.base);
+                total += rate * g.num30 + (rate + p.addon60) * g.num60;
+            });
         } else {
             const rate = pet.type === 'cat' ? (PRICING.dropin.extraCat || PRICING.dropin.extraDog) : PRICING.dropin.extraDog;
             total += rate * numVisits;
@@ -1393,6 +1501,90 @@ async function removeAdjustment(bookingId, idx) {
         return s + a.amount * v;
     }, 0);
     await updateDoc(doc(db, 'bookings', bookingId), { adjustments, finalTotal: calcBaseTotal(b) + adjTotal });
+}
+
+// ─── PER-VISIT SERVICE/RATE OVERRIDE (bulk edit in detail panel) ────────
+function renderDateEditToolbar(b) {
+    const isHoliday = isHolidayBooking(b.dates || Object.keys(b.dateTimes || {}));
+    return `
+        <div class="detail-sched-toolbar">
+            <div class="detail-sched-toolbar-selectall">
+                <a href="#" onclick="AdminBookings.selectAllDates('${b.id}');return false;">Select all</a>
+                · <a href="#" onclick="AdminBookings.selectNoDates('${b.id}');return false;">Select none</a>
+            </div>
+            <div class="detail-sched-toolbar-row">
+                <select id="dateEditService" class="detail-sched-toolbar-select">
+                    <option value="">— No change (service) —</option>
+                    <option value="Drop-In Visit">Drop-In Visit</option>
+                    <option value="Dog Walking">Dog Walking</option>
+                </select>
+                ${isHoliday ? `
+                <select id="dateEditRate" class="detail-sched-toolbar-select">
+                    <option value="">— No change (rate) —</option>
+                    <option value="holiday">Holiday rate</option>
+                    <option value="regular">Regular rate</option>
+                </select>` : ''}
+                <button type="button" class="admin-btn-primary detail-sched-apply-btn" onclick="AdminBookings.applyDateOverrides('${b.id}')">Apply to selected</button>
+            </div>
+        </div>`;
+}
+
+function toggleDateEditMode(bookingId) {
+    dateEditMode = !dateEditMode;
+    dateEditSelected = new Set();
+    const b = allBookings.find(x => x.id === bookingId);
+    const panel = document.getElementById('adminInlineDetail');
+    if (b && panel) renderDetail(b, panel);
+}
+
+function toggleDateSelect(iso, checked) {
+    if (checked) dateEditSelected.add(iso); else dateEditSelected.delete(iso);
+}
+
+function selectAllDates(bookingId) {
+    const b = allBookings.find(x => x.id === bookingId);
+    if (!b?.dateTimes) return;
+    dateEditSelected = new Set(Object.keys(b.dateTimes));
+    const panel = document.getElementById('adminInlineDetail');
+    if (panel) renderDetail(b, panel);
+}
+
+function selectNoDates(bookingId) {
+    dateEditSelected = new Set();
+    const b = allBookings.find(x => x.id === bookingId);
+    const panel = document.getElementById('adminInlineDetail');
+    if (b && panel) renderDetail(b, panel);
+}
+
+async function applyDateOverrides(bookingId) {
+    const b = allBookings.find(x => x.id === bookingId);
+    if (!b) return;
+    if (dateEditSelected.size === 0) { alert('Please select at least one visit first.'); return; }
+    const serviceVal = document.getElementById('dateEditService')?.value || '';
+    const rateVal = document.getElementById('dateEditRate')?.value || '';
+    if (!serviceVal && !rateVal) { alert('Choose a service and/or rate to apply.'); return; }
+    const defaultService = b.service || 'Drop-In Visit';
+    const dateOverrides = { ...(b.dateOverrides || {}) };
+    dateEditSelected.forEach(iso => {
+        const entry = { ...(dateOverrides[iso] || {}) };
+        if (serviceVal) {
+            if (serviceVal === defaultService) delete entry.service;
+            else entry.service = serviceVal;
+        }
+        if (rateVal) {
+            if (rateVal === 'regular') entry.regularRate = true;
+            else delete entry.regularRate;
+        }
+        if (Object.keys(entry).length === 0) delete dateOverrides[iso];
+        else dateOverrides[iso] = entry;
+    });
+    const updated = { ...b, dateOverrides };
+    const adjustments = b.adjustments || [];
+    const adjTotal = adjustments.reduce((s, a) => {
+        const v = a.type === 'per_visit' ? (a.visits || getNumVisitsFromBooking(b)) : 1;
+        return s + a.amount * v;
+    }, 0);
+    await updateDoc(doc(db, 'bookings', bookingId), { dateOverrides, finalTotal: calcBaseTotal(updated) + adjTotal });
 }
 
 function renderAdjustmentsHtml(b) {
@@ -2165,6 +2357,7 @@ window.AdminBookings = {
     acceptBooking, rejectBooking, markCompleted,
     selectDepositMethod, selectFinalMethod, markDepositReceived, markPaidInFull, markInService, markRoverConfirmed,
     addAdjustment, removeAdjustment, toggleAdjVisits,
+    toggleDateEditMode, toggleDateSelect, selectAllDates, selectNoDates, applyDateOverrides,
     deleteBooking, permanentlyDeleteBooking, sendAdminMessage, exportImage, copyPaymentMessage,
     openEditDatesModal, openEditPaymentModal,
     addToClients, linkToAccount, saveAdminTip,

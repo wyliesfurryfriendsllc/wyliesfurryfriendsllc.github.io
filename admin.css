@@ -1304,6 +1304,34 @@ input, select, textarea {
 .detail-sched-times-row { display: flex; flex-wrap: wrap; gap: 6px 14px; }
 .detail-sched-time { font-size: 15px; color: var(--brown-mid); }
 
+.detail-section-label-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 8px; }
+.detail-section-label-row .detail-section-label { margin-bottom: 0; }
+.detail-sched-edit-btn {
+    background: #fff; color: var(--brown); border: 1.5px solid var(--border); border-radius: 8px;
+    padding: 4px 10px; font-size: 12px; font-weight: 600; font-family: 'DM Sans', sans-serif;
+    cursor: pointer; transition: border-color 0.2s;
+}
+.detail-sched-edit-btn:hover { border-color: var(--brown-mid); }
+
+.detail-sched-date-row { display: flex; align-items: center; gap: 10px; margin-bottom: 4px; flex-wrap: wrap; }
+.detail-sched-date-row .detail-sched-date { margin-bottom: 0; }
+.detail-sched-check { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+.detail-sched-check input[type="checkbox"] { width: 16px; height: 16px; cursor: pointer; flex-shrink: 0; }
+.detail-sched-override-badge {
+    font-size: 12px; font-weight: 600; color: var(--pink); background: rgba(176,102,122,0.12);
+    border-radius: 20px; padding: 2px 10px;
+}
+
+.detail-sched-toolbar { margin-top: 12px; padding-top: 12px; border-top: 1px dashed var(--border); }
+.detail-sched-toolbar-selectall { font-size: 12px; margin-bottom: 8px; }
+.detail-sched-toolbar-selectall a { color: var(--brown-mid); text-decoration: underline; cursor: pointer; }
+.detail-sched-toolbar-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.detail-sched-toolbar-select {
+    border: 1.5px solid var(--border); border-radius: 8px; padding: 6px 8px; font-size: 13px;
+    font-family: 'DM Sans', sans-serif; color: var(--brown); background: #fff;
+}
+.detail-sched-apply-btn { font-size: 12px; padding: 6px 12px; }
+
 /* Pets (horizontal) */
 .detail-pets-wrap {
     display: flex; flex-wrap: wrap; gap: 20px;

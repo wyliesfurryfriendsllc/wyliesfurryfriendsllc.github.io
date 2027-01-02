@@ -549,6 +549,50 @@ function _getComboSlotCounts(b) {
     return { num30, num60 };
 }
 
+// Groups a booking's visits by (effective service, effective holiday-ness), honoring
+// any per-date admin override in b.dateOverrides[iso] = { service?, regularRate? }.
+// Mirrors the same helper in admin-bookings.js so the client sees the same total the
+// admin panel computes. With no overrides this always reduces to exactly one group.
+function _getDateCharges(b) {
+    const bookingDates = b.dates || Object.keys(b.dateTimes || {});
+    const bookingIsHoliday = isHolidayBooking(bookingDates);
+    const overrides = b.dateOverrides || {};
+    const defaultService = b.service || 'Drop-In Visit';
+    const durationStr = String(b.duration || '30');
+    const isCombo = durationStr.includes('&') || durationStr.toLowerCase().includes('combo');
+    const is60 = !isCombo && parseInt(durationStr) === 60;
+
+    const groupMap = new Map();
+    const addToGroup = (service, isHoliday, n30, n60) => {
+        const key = service + '|' + isHoliday;
+        if (!groupMap.has(key)) groupMap.set(key, { service, isHoliday, num30: 0, num60: 0 });
+        const g = groupMap.get(key);
+        g.num30 += n30; g.num60 += n60;
+    };
+
+    if (b.dateTimes && Object.keys(b.dateTimes).length > 0) {
+        Object.keys(b.dateTimes).sort().forEach(iso => {
+            const slots = (b.dateTimes[iso] || []).filter(Boolean);
+            const visitCount = Math.max(1, slots.length);
+            const ov = overrides[iso] || {};
+            const service = ov.service || defaultService;
+            const isHoliday = bookingIsHoliday && !ov.regularRate;
+            if (isCombo) {
+                const n60 = slots.filter(s => /\|60$/.test(s)).length;
+                addToGroup(service, isHoliday, visitCount - n60, n60);
+            } else {
+                addToGroup(service, isHoliday, is60 ? 0 : visitCount, is60 ? visitCount : 0);
+            }
+        });
+    } else {
+        const numVisits = getNumVisitsFromBooking(b);
+        const { num30, num60 } = isCombo ? _getComboSlotCounts(b) : { num30: is60 ? 0 : numVisits, num60: is60 ? numVisits : 0 };
+        addToGroup(defaultService, bookingIsHoliday, num30, num60);
+    }
+
+    return { groups: [...groupMap.values()], isHoliday: bookingIsHoliday };
+}
+
 function buildChargesHtml(b) {
     const pets    = b.pets || [];
     const adjs    = b.adjustments || [];
@@ -557,34 +601,55 @@ function buildChargesHtml(b) {
     const isCombo = durStr.includes('&') || durStr.toLowerCase().includes('combo');
     const p       = service === 'Dog Walking' ? PRICING.walking : PRICING.dropin;
     const is60    = !isCombo && parseInt(durStr) === 60;
-    const bookingDates = b.dates || Object.keys(b.dateTimes || {});
-    const isHoliday    = isHolidayBooking(bookingDates);
     const numVisits    = getNumVisitsFromBooking(b);
     const { num30, num60 } = isCombo ? _getComboSlotCounts(b) : { num30: 0, num60: 0 };
+    const { groups } = _getDateCharges(b);
 
     let petHtml = '';
     let calcBase = 0;
 
     pets.forEach((pet, idx) => {
         if (idx === 0) {
-            const baseRate = b.customBasePrice != null
-                ? b.customBasePrice
-                : (isHoliday ? p.holiday : (service !== 'Dog Walking' && pet.type === 'cat' ? p.cat : p.base));
-            const rateLabel = service + (b.customBasePrice != null ? ' · Custom Rate' : isHoliday ? ' · Holiday Rate' : '');
-            petHtml += `<div class="charge-pet-label">${escHtml(pet.name || '—')}</div>`;
-            if (isCombo) {
-                const totalVisits = num30 + num60;
-                const petTotal = baseRate * totalVisits + p.addon60 * num60;
-                calcBase += petTotal;
-                petHtml += `<div class="detail-row charge-item"><span>${escHtml(rateLabel)} · $${baseRate} × ${totalVisits} visit${totalVisits !== 1 ? 's' : ''}</span><span>$${baseRate * totalVisits}</span></div>`;
-                if (num60 > 0) {
-                    petHtml += `<div class="detail-row charge-item"><span>60-min rate · $${p.addon60} × ${num60} visit${num60 !== 1 ? 's' : ''}</span><span>$${p.addon60 * num60}</span></div>`;
+            if (b.customBasePrice != null) {
+                const baseRate = b.customBasePrice;
+                const rateLabel = service + ' · Custom Rate';
+                petHtml += `<div class="charge-pet-label">${escHtml(pet.name || '—')}</div>`;
+                if (isCombo) {
+                    const totalVisits = num30 + num60;
+                    const petTotal = baseRate * totalVisits + p.addon60 * num60;
+                    calcBase += petTotal;
+                    petHtml += `<div class="detail-row charge-item"><span>${escHtml(rateLabel)} · $${baseRate} × ${totalVisits} visit${totalVisits !== 1 ? 's' : ''}</span><span>$${baseRate * totalVisits}</span></div>`;
+                    if (num60 > 0) {
+                        petHtml += `<div class="detail-row charge-item"><span>60-min rate · $${p.addon60} × ${num60} visit${num60 !== 1 ? 's' : ''}</span><span>$${p.addon60 * num60}</span></div>`;
+                    }
+                } else {
+                    const rate = baseRate + (is60 ? p.addon60 : 0);
+                    const petTotal = rate * numVisits;
+                    calcBase += petTotal;
+                    petHtml += `<div class="detail-row charge-item"><span>${escHtml(rateLabel)} · $${rate} × ${numVisits} visit${numVisits !== 1 ? 's' : ''}</span><span>$${petTotal}</span></div>`;
                 }
             } else {
-                const rate = baseRate + (is60 ? p.addon60 : 0);
-                const petTotal = rate * numVisits;
-                calcBase += petTotal;
-                petHtml += `<div class="detail-row charge-item"><span>${escHtml(rateLabel)} · $${rate} × ${numVisits} visit${numVisits !== 1 ? 's' : ''}</span><span>$${petTotal}</span></div>`;
+                petHtml += `<div class="charge-pet-label">${escHtml(pet.name || '—')}</div>`;
+                groups.filter(g => g.num30 + g.num60 > 0).forEach(g => {
+                    const gp = g.service === 'Dog Walking' ? PRICING.walking : PRICING.dropin;
+                    const baseRate = g.isHoliday ? gp.holiday : ((g.service !== 'Dog Walking' && pet.type === 'cat') ? gp.cat : gp.base);
+                    const visits = g.num30 + g.num60;
+                    const rateLabel = g.isHoliday ? ' · Holiday Rate' : (groups.length > 1 ? ' · Regular Rate' : '');
+                    const label = groups.length > 1 ? `${escHtml(g.service)}${rateLabel}` : escHtml(g.service) + rateLabel;
+                    if (isCombo) {
+                        const amt = baseRate * g.num30 + (baseRate + gp.addon60) * g.num60;
+                        calcBase += amt;
+                        petHtml += `<div class="detail-row charge-item"><span>${label} · $${baseRate} × ${visits} visit${visits !== 1 ? 's' : ''}</span><span>$${baseRate * visits}</span></div>`;
+                        if (g.num60 > 0) {
+                            petHtml += `<div class="detail-row charge-item"><span>60-min rate · $${gp.addon60} × ${g.num60} visit${g.num60 !== 1 ? 's' : ''}</span><span>$${gp.addon60 * g.num60}</span></div>`;
+                        }
+                    } else {
+                        const rate = baseRate + (g.num60 > 0 ? gp.addon60 : 0);
+                        const petTotal = rate * visits;
+                        calcBase += petTotal;
+                        petHtml += `<div class="detail-row charge-item"><span>${label} · $${rate} × ${visits} visit${visits !== 1 ? 's' : ''}</span><span>$${petTotal}</span></div>`;
+                    }
+                });
             }
         } else {
             const totalV = isCombo ? (num30 + num60) : numVisits;
